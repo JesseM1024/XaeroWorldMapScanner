@@ -1,0 +1,18 @@
+# Gradle / Forge build output
+build/
+.gradle/
+run/
+run-data/
+out/
+logs/
+
+# Local IntelliJ state (the generated project descriptor is kept intentionally)
+.idea/workspace.xml
+.idea/usage.statistics.xml
+.idea/shelf/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.log
+*.bak

@@ -1,0 +1,166 @@
+plugins {
+    id 'eclipse'
+    id 'idea'
+    id 'java-library'
+    id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+}
+
+version = mod_version
+group = mod_group_id
+
+base {
+    archivesName = mod_id
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+println "Java: ${System.getProperty 'java.version'}, JVM: ${System.getProperty 'java.vm.version'} (${System.getProperty 'java.vendor'}), Arch: ${System.getProperty 'os.arch'}"
+
+minecraft {
+    mappings channel: mapping_channel, version: mapping_version
+    copyIdeResources = true
+
+    runs {
+        configureEach {
+            workingDirectory project.file('run')
+            property 'forge.logging.markers', 'REGISTRIES'
+            property 'forge.logging.console.level', 'info'
+
+            mods {
+                "${mod_id}" {
+                    source sourceSets.main
+                }
+            }
+        }
+
+        client {
+            // The real compatibility target is the DeceasedCraft instance.  This
+            // project-only client is useful for checking that the mod loads.
+            property 'forge.logging.console.level', 'debug'
+        }
+    }
+}
+
+sourceSets.main.resources { srcDir 'src/generated/resources' }
+
+// These jars are compile-time references only. They are NOT embedded in our jar.
+// Override targetModsDir with -PtargetModsDir=... when the instance moves.
+def targetModsDir = providers.gradleProperty('targetModsDir')
+        .getOrElse('C:/Users/JesseTech/Desktop/JesseTech/exe/waterdrop/.minecraft/versions/DeceasedCraft 5.11.22/mods')
+def targetInstanceDir = file(targetModsDir).parentFile
+def compatibilityJars = [
+        'xaeroworldmap-forge-1.20.1-1.47.0.jar',
+        'ImmersiveEngineering-1.20.1-10.2.0-183.jar',
+        'createdieselgenerators-1.20.1-1.3.12.jar'
+]
+def xwmJar = file("${targetModsDir}/${compatibilityJars[0]}")
+def xaerolibOutputDir = layout.buildDirectory.dir('compat-jars')
+def xaerolibJar = file("${xaerolibOutputDir.get().asFile}/xaerolib-forge-1.20.1-1.7.3.jar")
+
+// Xaero World Map shades XaeroLib inside META-INF/jarjar. Tooltip (used by the
+// public-looking map element API) lives in that nested jar, so extract it from
+// the installed Xaero jar for compilation. Nothing is redistributed.
+def extractXaerolib = tasks.register('extractXaerolib', Copy) {
+    from zipTree(xwmJar)
+    include 'META-INF/jarjar/xaerolib-forge-*.jar'
+    eachFile { details -> details.path = details.name }
+    includeEmptyDirs = false
+    into xaerolibOutputDir
+}
+
+dependencies {
+    minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
+
+    compatibilityJars.each { jarName ->
+        def jarFile = file("${targetModsDir}/${jarName}")
+        compileOnly files(jarFile)
+        testCompileOnly files(jarFile)
+        testRuntimeOnly files(jarFile)
+    }
+    compileOnly files(xaerolibJar)
+    testCompileOnly files(xaerolibJar)
+    testRuntimeOnly files(xaerolibJar)
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2'
+}
+
+tasks.named('compileJava') { dependsOn extractXaerolib }
+tasks.named('compileTestJava') { dependsOn extractXaerolib }
+
+tasks.named('test', Test).configure {
+    useJUnitPlatform()
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat 'full'
+    }
+}
+
+tasks.named('processResources', ProcessResources).configure {
+    filteringCharset = 'UTF-8'
+    var replaceProperties = [
+            minecraft_version      : minecraft_version,
+            minecraft_version_range: minecraft_version_range,
+            forge_version          : forge_version,
+            forge_version_range    : forge_version_range,
+            loader_version_range   : loader_version_range,
+            mod_id                 : mod_id,
+            mod_name               : mod_name,
+            mod_license            : mod_license,
+            mod_version            : mod_version,
+            mod_authors            : mod_authors,
+            mod_description        : mod_description
+    ]
+    inputs.properties replaceProperties
+    filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
+        expand replaceProperties + [project: project]
+    }
+}
+
+tasks.named('jar', Jar).configure {
+    manifest {
+        attributes([
+                'Specification-Title'     : mod_id,
+                'Specification-Vendor'    : mod_authors,
+                'Specification-Version'   : '1',
+                'Implementation-Title'    : project.name,
+                'Implementation-Version'  : project.jar.archiveVersion,
+                'Implementation-Vendor'   : mod_authors,
+                'Implementation-Timestamp': new Date().format("yyyy-MM-dd'T'HH:mm:ssZ")
+        ])
+    }
+    finalizedBy 'reobfJar'
+}
+
+// Explicitly opt in before writing a built jar into the game instance.
+// Deliberately no declared output directory: the target mods folder is also
+// a compileOnly input, and Gradle must not treat an explicit install as part
+// of the test/compile task graph.
+tasks.register('installToTargetInstance') {
+    group = 'scanner'
+    description = 'Copies the reobfuscated mod jar into the configured DeceasedCraft mods folder.'
+    dependsOn tasks.named('reobfJar')
+    def builtJar = tasks.named('jar').flatMap { it.archiveFile }
+    doLast {
+        // Replace older builds of this mod so Forge never sees duplicate mod IDs.
+        delete(fileTree(dir: targetModsDir, include: 'xaeroworldmapscanner-*.jar'))
+        copy {
+            from builtJar.get().asFile
+            into file(targetModsDir)
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 17
+}
+
+idea {
+    module {
+        // Keep IDEA generation usable on the local network: ForgeGradle's
+        // source/Javadoc downloads are optional and can stall for minutes.
+        downloadSources = false
+        downloadJavadoc = false
+    }
+}
